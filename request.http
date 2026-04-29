@@ -1,0 +1,305 @@
+@host = http://localhost:3000
+
+###############################################################################
+# AUTH
+###############################################################################
+
+### Signup Alice (User + Tenant Acme + OWNER membership)
+# @name signupAlice
+POST {{host}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "name": "Alice",
+  "password": "supersecret",
+  "tenantName": "Acme Corp",
+  "tenantSlug": "acme"
+}
+
+### Signup Bob (User + Tenant Globex + OWNER membership)
+# @name signupBob
+POST {{host}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "name": "Bob",
+  "password": "supersecret",
+  "tenantName": "Globex",
+  "tenantSlug": "globex"
+}
+
+### Signup duplicate email -> 409 ConflictError
+POST {{host}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "name": "Alice 2",
+  "password": "supersecret",
+  "tenantName": "Other",
+  "tenantSlug": "other"
+}
+
+### Signup invalid slug -> 400 ValidationError
+POST {{host}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "x@example.com",
+  "name": "X",
+  "password": "supersecret",
+  "tenantName": "X",
+  "tenantSlug": "BAD SLUG"
+}
+
+### Login Alice
+# @name loginAlice
+POST {{host}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "password": "supersecret"
+}
+
+### Login Bob
+# @name loginBob
+POST {{host}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "password": "supersecret"
+}
+
+### Login wrong password -> 401 UnauthorizedError
+POST {{host}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "password": "wrong"
+}
+
+@aliceAccess  = {{loginAlice.response.body.data.accessToken}}
+@aliceRefresh = {{loginAlice.response.body.data.refreshToken}}
+@bobAccess    = {{loginBob.response.body.data.accessToken}}
+@aliceTenantId = {{signupAlice.response.body.data.tenant.id}}
+
+###############################################################################
+# USERS / ME
+###############################################################################
+
+### GET /users/me as Alice
+GET {{host}}/users/me
+Authorization: Bearer {{aliceAccess}}
+
+### PUT /users/me (rename) as Alice
+PUT {{host}}/users/me
+Authorization: Bearer {{aliceAccess}}
+Content-Type: application/json
+
+{
+  "name": "Alice Updated"
+}
+
+### GET /users/me without auth -> 401 UnauthorizedError
+GET {{host}}/users/me
+
+###############################################################################
+# TENANTS
+###############################################################################
+
+### GET /tenants -> only Acme (Alice)
+GET {{host}}/tenants
+Authorization: Bearer {{aliceAccess}}
+
+### GET /tenants -> only Globex (Bob)
+GET {{host}}/tenants
+Authorization: Bearer {{bobAccess}}
+
+### GET /tenants/:id with header (Alice OWNER)
+GET {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+
+### PUT /tenants/:id as Bob (no Acme membership) -> 403 ForbiddenError
+PUT {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "name": "Hostile takeover"
+}
+
+### PUT /tenants/:id as Alice (OWNER) -> 200
+PUT {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "name": "Acme Corporation"
+}
+
+###############################################################################
+# MEMBERSHIPS
+###############################################################################
+
+### Add Bob to Acme as MEMBER (Alice OWNER)
+# @name addBob
+POST {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "role": "MEMBER"
+}
+
+@bobMembershipId = {{addBob.response.body.data.id}}
+
+### Add same user again -> 409 ConflictError
+POST {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "role": "MEMBER"
+}
+
+### Add unknown email -> 404 NotFoundError
+POST {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "email": "ghost@example.com",
+  "role": "MEMBER"
+}
+
+### List memberships (Alice OWNER)
+# @name listAcmeAlice
+GET {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+
+@aliceMembershipId = {{listAcmeAlice.response.body.data[0].id}}
+
+### List memberships (Bob, now MEMBER of Acme)
+GET {{host}}/memberships
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+
+### Get one membership
+GET {{host}}/memberships/{{bobMembershipId}}
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+
+### Bob (MEMBER) tries PUT tenant -> 403
+PUT {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "name": "Bob MEMBER attempt"
+}
+
+### Promote Bob to ADMIN (Alice OWNER)
+PUT {{host}}/memberships/{{bobMembershipId}}
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "role": "ADMIN"
+}
+
+### Bob (ADMIN) PUT tenant -> 200
+PUT {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "name": "Acme Inc"
+}
+
+### Bob (ADMIN) DELETE tenant -> 403 (OWNER only)
+DELETE {{host}}/tenants/{{aliceTenantId}}
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+
+### Bob (ADMIN) tries to self-promote to OWNER -> 403
+PUT {{host}}/memberships/{{bobMembershipId}}
+Authorization: Bearer {{bobAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "role": "OWNER"
+}
+
+### Demote Alice (last OWNER) -> 409 ConflictError
+PUT {{host}}/memberships/{{aliceMembershipId}}
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: acme
+Content-Type: application/json
+
+{
+  "role": "ADMIN"
+}
+
+### Missing x-tenant-slug -> 400 ValidationError
+GET {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+
+### Bad tenant slug (not a member) -> 403 ForbiddenError
+GET {{host}}/memberships
+Authorization: Bearer {{aliceAccess}}
+x-tenant-slug: globex
+
+###############################################################################
+# REFRESH / LOGOUT
+###############################################################################
+
+### Refresh Alice -> new pair, old token revoked
+# @name refreshAlice
+POST {{host}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{aliceRefresh}}"
+}
+
+### Reuse old refresh -> 401 UnauthorizedError (rotated)
+POST {{host}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{aliceRefresh}}"
+}
+
+### Logout with the rotated refresh
+POST {{host}}/auth/logout
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshAlice.response.body.data.refreshToken}}"
+}
+
+### Refresh after logout -> 401 UnauthorizedError
+POST {{host}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshAlice.response.body.data.refreshToken}}"
+}
